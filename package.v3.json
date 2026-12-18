@@ -6,14 +6,16 @@
       "刷流",
       "仪表板"
     ],
-    "version": "7.3.2",
+    "version": "7.3.3",
     "icon": "brush.jpg",
     "author": "oriecho",
     "level": 2,
     "release": true,
     "system_version": ">=3.0.0",
     "author_url": "https://github.com/iu2dlwlrma",
-    "history": {}
+    "history": {
+      "7.3.3": "站点管理删除站点后，插件加载和打开工作台时自动清理对应刷流任务及其历史数据，避免残留任务。"
+    }
   },
   "OriechoSiteStatistic": {
     "name": "站点数据统计",
