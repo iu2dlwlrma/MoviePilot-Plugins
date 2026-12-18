@@ -251,7 +251,7 @@ class OriechoBrushFlow(_PluginBase):
     plugin_name = "站点刷流"
     plugin_desc = "使用统一规则管理所选站点刷流，保留站点轮换、统计与诊断。"
     plugin_icon = "brush.jpg"
-    plugin_version = "7.3.2"
+    plugin_version = "7.3.3"
     # 基于 jxxghp、InfinityPacer、Seed680 的 BrushFlow；保留上游贡献与 GPLv3 许可。
     plugin_author = "oriecho"
     author_url = "https://github.com/iu2dlwlrma"
@@ -342,6 +342,7 @@ class OriechoBrushFlow(_PluginBase):
             self._runtime[task.id] = {"state": "idle", "operation": None, "last_error": None}
 
         self._request_manual_focus(self._active_manual_focus_site_id())
+        self._prune_deleted_site_tasks(persist=False)
         normalized = self._current_config()
         if migrated or raw_config != normalized:
             self.update_config(normalized)
@@ -610,6 +611,7 @@ class OriechoBrushFlow(_PluginBase):
 
     def get_status(self) -> schemas.Response:
         """返回全局设置、任务摘要和前端可选项"""
+        self._prune_deleted_site_tasks()
         return schemas.Response(success=True, data=self._build_status_data())
 
     def update_focus(self, payload: BrushFlowFocusPayload) -> schemas.Response:
@@ -987,6 +989,49 @@ class OriechoBrushFlow(_PluginBase):
             self.check(task_id, wait_for_lock=True)
         finally:
             self._refresh_scheduler()
+
+    def _prune_deleted_site_tasks(self, persist: bool = True) -> None:
+        """自动剔除站点管理中已删除站点对应的刷流任务及其历史数据。
+
+        任务配置是插件内保存的快照，站点被删后任务不会自行消失，
+        因此在插件加载和打开工作台时同步清理。站点查询异常时跳过，
+        避免数据库瞬时故障误删任务。
+        """
+        removed = []
+        for task in list(getattr(self, "_task_configs", {}).values()):
+            try:
+                site = SiteOper().get(task.site_id)
+            except Exception as err:
+                logger.warning(f"站点查询失败，跳过刷流任务自动清理：{str(err)}")
+                return
+            if site is None:
+                removed.append(task)
+        if not removed:
+            return
+        for task in removed:
+            self._task_configs.pop(task.id, None)
+            self._task_locks.pop(task.id, None)
+            self._runtime.pop(task.id, None)
+            getattr(self, "_pending_brush", {}).pop(task.id, None)
+            for data_name in self.TASK_DATA_NAMES:
+                self.del_data(self._task_data_key(task.id, data_name))
+            self.del_data(f"ratio_refresh.{task.site_id}")
+            logger.info(f"站点已删除，自动清理刷流任务 [{task.name}] 及其历史数据")
+        rotation = self.get_data("site_rotation") or {}
+        if rotation.get("site_id") in {task.site_id for task in removed}:
+            self.save_data("site_rotation", {})
+        if getattr(self, "_manual_focus_site_id", None) in {task.site_id for task in removed}:
+            self._manual_focus_site_id = None
+        self._selected_site_ids = list(dict.fromkeys(
+            task.site_id for task in self._task_configs.values() if task.enabled))
+        if persist:
+            self._save_config()
+            self._refresh_scheduler()
+        for task in removed:
+            try:
+                ThreadHelper().submit(self._cleanup_unused_task_tag, task)
+            except Exception as err:
+                logger.warning(f"提交刷流任务标签清理失败：{str(err)}")
 
     def _validate_task_reference(self, task: BrushTaskConfig, notify: bool = True) -> bool:
         """校验任务引用的私有站点和下载器是否仍然存在"""
